@@ -408,7 +408,14 @@ def api_reel_bay(
 @app.get("/api/bays")
 def api_bays(authorization: str | None = Header(None), x_token: str | None = Header(None)):
     _user(authorization, x_token)
-    return {"ok": True, "items": bay_svc.list_bays(conn()), "zones": bay_svc.zone_summary(conn())}
+    return {
+        "ok": True,
+        "items": bay_svc.list_bays(conn()),
+        "zones": bay_svc.zone_summary(conn()),
+        # 账实核对：卷盘仓页的绿/红只取信于此，禁止按角标映假绿
+        "reconcile": bay_svc.reconcile_occupancy(conn()),
+        "all_green": bay_svc.reconcile_all_green(conn()),
+    }
 
 
 # ---- proof ----
@@ -495,15 +502,20 @@ def api_cut_create(
     x_token: str | None = Header(None),
 ):
     u = _user(authorization, x_token, write=True)
-    if body.mode == "shadow":
-        item = cutship_svc.create_shadow(
-            conn(), body.order_code, body.reel_id, body.cut_m, body.dest, u["username"], body.note
-        )
-    else:
-        item = cutship_svc.create_formal(
-            conn(), body.order_code, body.reel_id, body.cut_m, body.dest, u["username"], body.note
-        )
-    conn().commit()
+    try:
+        if body.mode == "shadow":
+            item = cutship_svc.create_shadow(
+                conn(), body.order_code, body.reel_id, body.cut_m, body.dest, u["username"], body.note
+            )
+        else:
+            item = cutship_svc.create_formal(
+                conn(), body.order_code, body.reel_id, body.cut_m, body.dest, u["username"], body.note
+            )
+        conn().commit()
+    except RuleError:
+        # 双写失败：正式发运与货位占用同败，HTTP 边界再兜一次回滚，杜绝半清滞留
+        conn().rollback()
+        raise
     return {"ok": True, "item": item}
 
 
@@ -514,8 +526,12 @@ def api_cut_promote(
     x_token: str | None = Header(None),
 ):
     u = _user(authorization, x_token, write=True)
-    item = cutship_svc.promote_shadow(conn(), order_id, u["username"])
-    conn().commit()
+    try:
+        item = cutship_svc.promote_shadow(conn(), order_id, u["username"])
+        conn().commit()
+    except RuleError:
+        conn().rollback()
+        raise
     return {"ok": True, "item": item}
 
 

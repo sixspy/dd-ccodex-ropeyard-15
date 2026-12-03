@@ -5,6 +5,8 @@ const ViewReelBay = {
       items: [],
       inv: null,
       bays: [],
+      reconcile: [],
+      allGreen: false,
       form: { reel_code: "", run_id: null, length_m: 1000, diameter_mm: 16, require_closed: true },
       bayForm: { reel_id: null, bay_code: "" },
       runs: [],
@@ -14,12 +16,19 @@ const ViewReelBay = {
     await this.reload();
   },
   methods: {
+    reconOf(code) {
+      return this.reconcile.find((r) => r.bay_code === code) || null;
+    },
     async reload() {
       try {
         const r = await RopeApi.reels();
         this.items = r.items || [];
         this.inv = r.inventory;
-        this.bays = (await RopeApi.bays()).items || [];
+        const bayResp = await RopeApi.bays();
+        this.bays = bayResp.items || [];
+        // 绿/红只取信后端账实核对，禁止按货位角标自映假绿
+        this.reconcile = bayResp.reconcile || [];
+        this.allGreen = !!bayResp.all_green;
         this.runs = (await RopeApi.twistRuns()).items || [];
       } catch (e) {
         this.$emit("msg", e.message);
@@ -76,7 +85,38 @@ const ViewReelBay = {
         <tbody>
           <tr v-for="r in items" :key="r.id">
             <td>{{ r.reel_code }}</td><td>{{ r.run_id }}</td><td>{{ r.length_m }}</td>
-            <td>{{ r.residual_m }}</td><td>{{ r.status }}</td><td>{{ r.rack_bay }}</td>
+            <td>{{ r.residual_m }}</td>
+            <td>
+              <span class="tag" :class="r.status==='已发运清空' ? 'ok' : ''">{{ r.status }}</span>
+            </td>
+            <td>
+              <template v-if="r.rack_bay">{{ r.rack_bay }}</template>
+              <span v-else class="tag bad">已腾空</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>货位账实核对</h2>
+      <p style="color:#9aadc2">
+        绿＝账面占用与在架实物（卷盘+纱锭）相符；红＝账实不符，清空未释位会判红，禁止假绿。
+        总闸：
+        <span class="tag" :class="allGreen ? 'ok' : 'bad'">{{ allGreen ? '全绿账实相符' : '存在账实偏差' }}</span>
+      </p>
+      <table>
+        <thead><tr><th>货位</th><th>区域</th><th>账面占用</th><th>在架实数</th><th>偏差</th><th>核对</th></tr></thead>
+        <tbody>
+          <tr v-for="rc in reconcile" :key="rc.bay_code">
+            <td>{{ rc.bay_code }}</td><td>{{ rc.zone }}</td>
+            <td>{{ rc.occupied }}/{{ rc.capacity }}</td>
+            <td>{{ rc.resident_reels }}（卷{{ rc.reel_count }}·锭{{ rc.spool_count }}）</td>
+            <td>{{ rc.delta }}</td>
+            <td>
+              <span class="tag" :class="rc.ok ? 'ok' : 'bad'">
+                {{ rc.ok ? '账实相符' : (rc.delta > 0 ? '占用虚高·未释位' : '实物多于账面') }}
+              </span>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -93,7 +133,10 @@ const ViewReelBay = {
         <label>货位
           <select v-model="bayForm.bay_code">
             <option value="">选择</option>
-            <option v-for="b in bays" :key="b.id" :value="b.bay_code">{{ b.bay_code }} {{ b.occupied }}/{{ b.capacity }}</option>
+            <option v-for="b in bays" :key="b.id" :value="b.bay_code">
+              {{ b.bay_code }} {{ b.occupied }}/{{ b.capacity }}
+              <template v-if="reconOf(b.bay_code) && !reconOf(b.bay_code).ok">（账实偏差）</template>
+            </option>
           </select>
         </label>
         <button class="btn" @click="assign">入架</button>

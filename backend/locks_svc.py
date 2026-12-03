@@ -19,10 +19,20 @@ def acquire(conn: sqlite3.Connection, lock_key: str, holder: str, reason: str) -
         if row and row["holder"] != holder:
             raise RuleError(f"锁被占用: {lock_key} / {row['holder']}")
         return row  # type: ignore[return-value]
-    conn.execute(
-        "INSERT INTO yard_locks(lock_key,holder,reason,created_at) VALUES(?,?,?,?)",
-        (lock_key, holder, reason, _now()),
-    )
+    # 原子抢令牌：依赖 yard_locks.lock_key 的 UNIQUE 约束，并发下只有一个连接
+    # 能 INSERT 成功，败方收到 IntegrityError，杜绝「检查后插入」双通过。
+    try:
+        conn.execute(
+            "INSERT INTO yard_locks(lock_key,holder,reason,created_at) VALUES(?,?,?,?)",
+            (lock_key, holder, reason, _now()),
+        )
+    except sqlite3.IntegrityError as e:
+        # 并发窗口里被他人抢先：以统一业务口径拒绝，调用方按令牌败方处理。
+        rival = row_dict(
+            conn.execute("SELECT * FROM yard_locks WHERE lock_key=?", (lock_key,)).fetchone()
+        )
+        rival_holder = rival["holder"] if rival else "unknown"
+        raise RuleError(f"锁被占用: {lock_key} / {rival_holder}") from e
     return row_dict(conn.execute("SELECT * FROM yard_locks WHERE lock_key=?", (lock_key,)).fetchone())  # type: ignore[return-value]
 
 
